@@ -88,6 +88,13 @@ A condition has a metric, an aggregation, a comparison operator, a threshold, an
 | | Slow Rate (%), Error Rate (%) | Ratio over the whole window | | |
 | Agent Stat | Heap Usage Rate (%), JVM CPU Usage Rate (%), System CPU Usage Rate (%), Open File Descriptor Count, Connection Pool Usage Rate (%) | MAX, MIN, AVG | Not supported | Aggregates the value of each agent. The notification shows the agents that crossed the threshold. |
 | Agent Event | Deadlock Detected | None | Not supported | Sends a notification when a new deadlock occurs. No threshold. |
+| URI Stat | Total Count, Failure Count | SUM | `uri`, `agentId` | Needs the [URI statistics](uri_statistics.md). Adds up the URIs that the filters keep. The notification shows the URIs with the most requests or failures. The window ends one to one and a half minutes before the check, since the URI statistics arrive late. The URI list uses the Pinot multi-stage query engine. Without it, the notification goes out without the list. |
+| | Failure Rate (%) | Ratio over the whole window | | The notification shows the URIs that crossed the threshold, with their failed and total requests. |
+| | Average Response Time (ms) | Average over the whole window | | For this metric, Max Response Time, and Apdex Score, the notification shows the URIs that crossed the threshold. |
+| | Max Response Time (ms) | MAX | | |
+| | Apdex Score | Score over the whole window | | 0 to 100 |
+
+Email and webhook notifications list these agents and URIs. An SMS shows only the values and conditions.
 
 ### Application Response and Calls To Another Application
 
@@ -98,8 +105,10 @@ For example, one incoming request calls the DB three times and an external API o
 
 ### Filters
 
-- Only `Calls To Another Application` supports filters. For a data source without filter support, the add filter button is disabled.
+- `Calls To Another Application` and `URI Stat` support filters. For a data source without filter support, the add filter button is disabled.
 - `callee` specifies the target application. `callee_host` specifies the target host.
+- `uri` specifies the URI template, such as `/api/users/{id}`. `agentId` specifies the agent.
+- `CONTAINS` and `NOT_CONTAINS` compare the value as plain text and are case-sensitive.
 - If you add many filters, only the calls that match all filters are counted.
 - Without a filter, the calls to all targets are added together. Then the failures of one target can be hidden by the successful calls to other targets. Specify the target.
   - Example: 9,900 successful DB calls and 100 failed external API calls give a total Error Rate of 1%.
@@ -186,6 +195,14 @@ You cannot select a template that is already applied to the application.
 | High slow rate | WARNING | Slow Rate >= 20% in 5 minutes | 3 min / 30 min |
 | Apdex drop | WARNING | Apdex Score < 70 in 5 minutes | 3 min / 30 min |
 
+**URI Response Quality Basics**: Monitors URI response quality with failure rate, average response time, and Apdex, and lists the URIs past the threshold. Each rule excludes URIs that contain `/health`. This filter also excludes URIs that are not health checks, such as `/healthcare`. To watch such URIs, remove or change this filter in the rule.
+
+| Rule | Severity | Condition | Check / Action |
+|---|---|---|---|
+| High URI failure rate | CRITICAL | Failure Rate >= 5% and Total Count SUM >= 100 in 5 minutes | 3 min / 30 min |
+| Slow URI average response | WARNING | Average Response Time >= 1000 ms and Total Count SUM >= 100 in 5 minutes | 3 min / 30 min |
+| URI Apdex drop | WARNING | Apdex Score < 70 and Total Count SUM >= 100 in 5 minutes | 3 min / 30 min |
+
 ## 6. Status and History
 
 ### Rule Status
@@ -215,7 +232,7 @@ A notification includes the service, the application, the rule, and the measured
 
 | Button | Destination |
 |---|---|
-| View Details | The Service Map for the time range of the alarm. Inspector for Agent Stat and Agent Event rules |
+| View Details | The Service Map for the time range of the alarm. Inspector for Agent Stat and Agent Event rules. URL Statistic for URI Stat rules. When the rule has an `agentId` `=` filter, URL Statistic opens on that agent |
 | Alarm History | The history of the rule |
 
 ![Alarm notification email](<../.gitbook/assets/service_alarm_09.png>)
@@ -233,7 +250,7 @@ A notification includes the service, the application, the rule, and the measured
 | Check Interval | 1, 3, 5, 10, 30, 60 minutes |
 | Action Interval | 5, 10, 30 minutes, 1, 6, 12, 24 hours |
 
-## 8. Migrate Legacy Alarm Rules
+## 8. Migrate Legacy Alarm Rules <a id="alarm-migration"></a>
 
 Legacy rules do not move automatically. Legacy rules have no severity, Action Interval, or shared channel, and their window and check interval are fixed. Register new Service Alarm rules with the mapping below.
 
@@ -247,6 +264,7 @@ Legacy rules do not move automatically. Legacy rules have no severity, Action In
 | `HEAP_USAGE_RATE`, `JVM_CPU_USAGE_RATE`, `SYSTEM_CPU_USAGE_RATE`, `FILE_DESCRIPTOR_COUNT` | Agent Stat | Same metric. To keep the legacy behavior, select the `MAX` aggregation and `>=`. |
 | `DATASOURCE_CONNECTION_USAGE_RATE` | Agent Stat | Connection Pool Usage Rate (%). To keep the legacy behavior, select the `MAX` aggregation and `>`. |
 | `DEADLOCK_OCCURRENCE` | Agent Event | Deadlock Detected |
+| URI statistics alarm rules (`pinot_alarm_rule`) | URI Stat | Same metric. Move the `target` of the legacy rule to a `uri` filter with `EQ`, and set the Window to 5 minutes. Multiply the APDEX threshold by 100. |
 
 The SMS, email, and webhook settings of legacy rules do not move. Register channels in the service and connect them to the rules.
 
@@ -304,7 +322,7 @@ flowchart LR
     subgraph metrics["Metric storage"]
         direction TB
         hbase[("HBase<br/>Map statistics · Agent Event")]
-        pinot[("Pinot<br/>Agent statistics")]
+        pinot[("Pinot<br/>Agent statistics · URI statistics")]
     end
 
     ch["Email · SMS · Webhook"]
@@ -321,6 +339,7 @@ flowchart LR
 |---|---|
 | Application Response, Calls To Another Application | HBase map statistics |
 | Agent Stat | Pinot agent statistics table |
+| URI Stat | Pinot URI statistics table |
 | Agent Event | HBase Agent Event |
 
 > Pinpoint Web does not check permissions on the alarm API. A user who can access Web can read and change the rules, channels, and templates of all services.
@@ -498,6 +517,13 @@ Service 알람을 운영하려면 별도의 Alarm Batch 프로세스가 필요�
 | | Slow Rate (%), Error Rate (%) | 평가 구간 전체의 비율 | | |
 | Agent Stat | Heap Usage Rate (%), JVM CPU Usage Rate (%), System CPU Usage Rate (%), Open File Descriptor Count, Connection Pool Usage Rate (%) | MAX, MIN, AVG | 지원 안 함 | Agent별로 집계하고, 기준을 넘은 Agent를 알림에 표시합니다. |
 | Agent Event | Deadlock Detected | 없음 | 지원 안 함 | 새 데드락이 발생하면 임계값 없이 알림 |
+| URI Stat | Total Count, Failure Count | SUM | `uri`, `agentId` | [URI 통계](uri_statistics.md)가 필요합니다. 필터를 통과한 URI를 합산하고, 요청이나 실패가 많은 URI를 알림에 표시합니다. URI 통계는 늦게 쌓이므로 Window는 체크 시각보다 1분에서 1분 30초 앞에서 끝납니다. URI 목록은 Pinot multi-stage 쿼리 엔진으로 조회합니다. 엔진이 꺼져 있으면 목록 없이 알림이 나갑니다. |
+| | Failure Rate (%) | 평가 구간 전체의 비율 | | 기준을 넘은 URI를 실패 수, 전체 요청 수와 함께 알림에 표시합니다. |
+| | Average Response Time (ms) | 평가 구간 전체의 평균 | | 이 지표와 Max Response Time, Apdex Score는 기준을 넘은 URI를 알림에 표시합니다. |
+| | Max Response Time (ms) | MAX | | |
+| | Apdex Score | 평가 구간 전체의 점수 | | 0~100 |
+
+이 Agent와 URI 목록은 메일과 웹훅 알림에만 나옵니다. SMS에는 값과 조건만 나옵니다.
 
 ### Application Response와 Calls To Another Application
 
@@ -508,8 +534,10 @@ Service 알람을 운영하려면 별도의 Alarm Batch 프로세스가 필요�
 
 ### 필터
 
-- `Calls To Another Application`만 필터를 지원합니다. 필터를 지원하지 않는 Data Source에서는 필터 추가 버튼이 비활성화됩니다.
+- `Calls To Another Application`과 `URI Stat`이 필터를 지원합니다. 필터를 지원하지 않는 Data Source에서는 필터 추가 버튼이 비활성화됩니다.
 - `callee`는 호출 대상 Application을, `callee_host`는 호출 대상 host를 지정합니다.
+- `uri`는 `/api/users/{id}` 같은 URI 템플릿을, `agentId`는 Agent를 지정합니다.
+- `CONTAINS`와 `NOT_CONTAINS`는 값을 일반 문자열로 비교하고 대소문자를 구분합니다.
 - 여러 필터를 등록하면 모든 필터를 만족하는 호출만 집계합니다.
 - 필터가 없으면 모든 호출 대상을 합산합니다. 이 경우 특정 대상의 실패가 다른 대상의 정상 호출에 묻힐 수 있으므로 대상을 지정합니다.
   - 예: 정상 DB 호출 9,900건과 모두 실패한 외부 API 호출 100건이 있으면 전체 Error Rate는 1%입니다.
@@ -596,6 +624,14 @@ Service 알람을 운영하려면 별도의 Alarm Batch 프로세스가 필요�
 | High slow rate | WARNING | 5분 동안 Slow Rate >= 20% | 3분 / 30분 |
 | Apdex drop | WARNING | 5분 동안 Apdex Score < 70 | 3분 / 30분 |
 
+**URI Response Quality Basics**: 실패율, 평균 응답 시간, Apdex로 URI 응답 품질을 감시하고 기준을 넘은 URI를 보여줍니다. 모든 룰에서 `/health`를 포함하는 URI는 제외합니다. `/healthcare`처럼 헬스 체크가 아닌 URI도 함께 제외되므로, 이런 URI를 감시해야 하면 룰에서 이 필터를 지우거나 바꾸세요.
+
+| 룰 | Severity | 조건 | Check / Action |
+|---|---|---|---|
+| High URI failure rate | CRITICAL | 5분 동안 Failure Rate >= 5%, Total Count SUM >= 100 | 3분 / 30분 |
+| Slow URI average response | WARNING | 5분 동안 Average Response Time >= 1000 ms, Total Count SUM >= 100 | 3분 / 30분 |
+| URI Apdex drop | WARNING | 5분 동안 Apdex Score < 70, Total Count SUM >= 100 | 3분 / 30분 |
+
 ## 6. 상태와 이력
 
 ### 룰 상태
@@ -625,7 +661,7 @@ Service 알람을 운영하려면 별도의 Alarm Batch 프로세스가 필요�
 
 | 버튼 | 이동하는 화면 |
 |---|---|
-| View Details | 알람이 발생한 시간 범위의 Service Map. Agent Stat, Agent Event 룰은 Inspector |
+| View Details | 알람이 발생한 시간 범위의 Service Map. Agent Stat, Agent Event 룰은 Inspector, URI Stat 룰은 URL Statistic(룰에 `agentId` `=` 필터가 있으면 그 agent만) |
 | Alarm History | 그 룰의 이력 |
 
 ![알람 알림 메일](<../.gitbook/assets/service_alarm_09.png>)
@@ -643,7 +679,7 @@ Service 알람을 운영하려면 별도의 Alarm Batch 프로세스가 필요�
 | Check Interval | 1, 3, 5, 10, 30, 60분 |
 | Action Interval | 5, 10, 30분, 1, 6, 12, 24시간 |
 
-## 8. 기존 알람 룰 전환
+## 8. 기존 알람 룰 전환 <a id="alarm-migration-ko"></a>
 
 기존 룰은 자동으로 이전되지 않습니다. 기존 룰에는 Severity, Action Interval, 공용 채널이 없고 평가 구간과 검사 주기가 고정되어 있어서 그대로 옮길 수 없기 때문입니다. 아래 대응표를 보고 Service 알람 룰을 새로 등록합니다.
 
@@ -657,6 +693,7 @@ Service 알람을 운영하려면 별도의 Alarm Batch 프로세스가 필요�
 | `HEAP_USAGE_RATE`, `JVM_CPU_USAGE_RATE`, `SYSTEM_CPU_USAGE_RATE`, `FILE_DESCRIPTOR_COUNT` | Agent Stat | 같은 지표. 기존 동작과 같게 하려면 집계 `MAX`와 `>=`를 선택합니다. |
 | `DATASOURCE_CONNECTION_USAGE_RATE` | Agent Stat | Connection Pool Usage Rate (%). 기존 동작과 같게 하려면 집계 `MAX`와 `>`를 선택합니다. |
 | `DEADLOCK_OCCURRENCE` | Agent Event | Deadlock Detected |
+| URI 통계 알람 룰(`pinot_alarm_rule`) | URI Stat | 같은 지표. 기존 룰의 `target`은 `EQ` 조건의 `uri` 필터로 옮기고, Window는 5분으로 설정합니다. APDEX 임계값에는 100을 곱합니다. |
 
 기존 룰의 SMS, 메일, 웹훅 설정은 옮겨지지 않습니다. Service에 채널을 등록하고 룰에 연결합니다.
 
@@ -714,7 +751,7 @@ flowchart LR
     subgraph metrics["지표 저장소"]
         direction TB
         hbase[("HBase<br/>Map 통계 · Agent Event")]
-        pinot[("Pinot<br/>Agent 통계")]
+        pinot[("Pinot<br/>Agent 통계 · URI 통계")]
     end
 
     ch["메일 · SMS · 웹훅"]
@@ -731,6 +768,7 @@ flowchart LR
 |---|---|
 | Application Response, Calls To Another Application | HBase Map 통계 |
 | Agent Stat | Pinot Agent 통계 테이블 |
+| URI Stat | Pinot URI 통계 테이블 |
 | Agent Event | HBase Agent Event |
 
 > Pinpoint Web은 알람 API에 권한 검사를 적용하지 않습니다. Web에 접근할 수 있는 사용자는 모든 Service의 룰, 채널, 템플릿을 조회하고 수정할 수 있습니다.
